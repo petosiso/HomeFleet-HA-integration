@@ -101,6 +101,7 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([], reduced["monitoredEntities"])
         self.assertEqual([], reduced["inventory"])
         self.assertEqual(payload["haVersion"], reduced["haVersion"])
+        self.assertEqual(payload["reportIntervalMinutes"], reduced["reportIntervalMinutes"])
         validator.validate(reduced)
         self.assertEqual(2000, len(payload["monitoredEntities"]))
 

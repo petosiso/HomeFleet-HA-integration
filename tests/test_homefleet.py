@@ -1,6 +1,7 @@
 """Portable tests: real validation/HTTP libraries, isolated HA boundary doubles."""
 
 import asyncio
+from datetime import UTC, datetime, timedelta, timezone
 import importlib
 import json
 from pathlib import Path
@@ -116,6 +117,8 @@ class CollectionTests(unittest.IsolatedAsyncioTestCase):
         await collector.collect_entities(hass, ["sensor.null", "sensor.off", "sensor.unavailable", "sensor.unknown", "sensor.gone"], items, errors)
         self.assertEqual([], errors)
         self.assertEqual([1, 1, 2, 3, 4], [item["availability"] for item in items])
+        self.assertIsNone(items[2]["unavailableForSeconds"])
+        self.assertTrue(all("unavailableForSeconds" not in item for item in items if item["availability"] != 2))
         self.assertIsNone(items[0]["state"])
         self.assertIsNone(items[4]["state"])
 
@@ -126,7 +129,26 @@ class CollectionTests(unittest.IsolatedAsyncioTestCase):
         await collector.collect_entities(hass, ["sensor.registered"], items, errors)
         item = items[0]
         self.assertEqual(2, item["availability"])
+        self.assertIsNone(item["unavailableForSeconds"])
         self.assertEqual("esphome", item["integrationDomain"])
+
+    async def test_duration_uses_last_state_change_and_resets_after_recovery(self):
+        now = datetime(2026, 12, 20, 12, tzinfo=UTC)
+        changed = (now - timedelta(seconds=43, milliseconds=900)).astimezone(timezone(timedelta(hours=1)))
+        state = types.SimpleNamespace(state="unavailable", last_changed=changed, last_updated=now, attributes={})
+        hass = fake_hass({"sensor.weather": state})
+        entry = types.SimpleNamespace(data={"entities": ["sensor.weather"]}, options={})
+        with patch.object(collector, "datetime") as clock:
+            clock.now.return_value = now
+            first = await collector.collect(hass, entry)
+            state.state = "on"
+            healthy = await collector.collect(hass, entry)
+            state.state = "unavailable"
+            state.last_changed = now
+            again = await collector.collect(hass, entry)
+        self.assertEqual(43, first["monitoredEntities"][0]["unavailableForSeconds"])
+        self.assertNotIn("unavailableForSeconds", healthy["monitoredEntities"][0])
+        self.assertEqual(0, again["monitoredEntities"][0]["unavailableForSeconds"])
 
     async def test_disabled_registry_entity_is_disabled(self):
         REGISTRY.async_get.return_value = types.SimpleNamespace(name="Off", config_entry_id="entry", disabled_by="user")
@@ -282,6 +304,19 @@ class CollectionTests(unittest.IsolatedAsyncioTestCase):
             await reporter.stop()
         self.assertEqual(5 * 60, intervals[0].total_seconds())
         self.assertEqual(1, self.request.await_count)
+        self.assertEqual(5, self.request.await_args.args[-1]["reportIntervalMinutes"])
+
+    async def test_reports_use_the_scheduled_interval_including_options_override(self):
+        for options, minutes in (({}, 4), ({"interval": 1}, 1), ({"interval": 1440}, 1440)):
+            entry = types.SimpleNamespace(data={"url": "https://example.test", "integration_key": "a" * 64,
+                                                "interval": 4}, options=options)
+            reporter = runtime.Reporter(fake_hass(), entry)
+            with self.subTest(minutes=minutes), patch.object(runtime, "async_track_time_interval") as timer:
+                reporter._started(None)
+                await asyncio.gather(*reporter._tasks)
+                self.assertEqual(timedelta(minutes=minutes), timer.call_args.args[2])
+                self.assertEqual(minutes, self.request.await_args.args[-1]["reportIntervalMinutes"])
+                await reporter.stop()
 
 
 class ConfigFlowTests(unittest.IsolatedAsyncioTestCase):
@@ -359,7 +394,7 @@ class ContractTests(unittest.TestCase):
         contract = json.loads((ROOT.parent / "App/Frontend/src/api/model/openapi.json").read_text(encoding="utf-8"))
         self.assertEqual("homefleet", manifest["domain"])
         self.assertEqual("BlackLabs Watchdog", manifest["name"])
-        self.assertEqual("0.1.5", manifest["version"])
+        self.assertEqual("0.1.6", manifest["version"])
         self.assertTrue(hacs["hide_default_branch"])
         self.assertTrue(manifest["single_config_entry"])
         self.assertIn("post", contract["paths"]["/api/ha-integration/lifechecks"])
@@ -368,6 +403,8 @@ class ContractTests(unittest.TestCase):
         self.assertEqual([1, 2, 3, 4, 5], schemas["EntityAvailability"]["enum"])
         self.assertEqual([1, 2, 3], schemas["InventoryType"]["enum"])
         self.assertIn("state", schemas["MonitoredEntityReportDto"]["properties"])
+        self.assertIn("reportIntervalMinutes", schemas["LifecheckReportRequest"]["properties"])
+        self.assertIn("unavailableForSeconds", schemas["MonitoredEntityReportDto"]["properties"])
         for path, method in (("connection", "get"), ("lifechecks", "post")):
             operation = contract["paths"][f"/api/ha-integration/{path}"][method]
             self.assertIn("204", operation["responses"])
@@ -382,8 +419,10 @@ class ContractTests(unittest.TestCase):
         validator = Draft202012Validator({"$ref": "#/components/schemas/LifecheckReportRequest",
                                          "components": contract["components"]})
         REGISTRY.async_get.return_value = None
-        hass = fake_hass({"sensor.null": types.SimpleNamespace(state=None, attributes={})}, components={"esphome"})
-        entry = types.SimpleNamespace(data={"entities": ["sensor.null", "sensor.missing"]}, options={})
+        hass = fake_hass({"sensor.null": types.SimpleNamespace(state=None, attributes={}),
+                          "sensor.offline": types.SimpleNamespace(state="unavailable", last_changed=datetime.now(UTC),
+                                                                 attributes={})}, components={"esphome"})
+        entry = types.SimpleNamespace(data={"entities": ["sensor.null", "sensor.missing", "sensor.offline"]}, options={})
         report = asyncio.run(collector.collect(hass, entry))
         self.assertEqual(manifest["version"], report["integrationVersion"])
         validator.validate(report)

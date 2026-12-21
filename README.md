@@ -18,6 +18,10 @@ Skopírujte `custom_components/homefleet` do konfiguračného adresára Home Ass
 
 Integrácia odosiela aktuálny report do `POST /api/ha-integration/lifechecks`. Pri zlyhaní ho zahodí; ďalší interval zozbiera nové dáta. Fronta sa neukladá. Keď HA nebeží, reporty nevznikajú.
 
+Od verzie 0.1.6 obsahuje report `reportIntervalMinutes`, teda interval v minútach, ktorý Watchdog skutočne používa po kontrole nastavení. Pri nedostupnej entite pridáva `unavailableForSeconds` v celých sekundách od `last_changed` v HA po okamih zberu. Zmena atribútov trvanie nevynuluje. Po reštarte HA môže byť zaznamenané trvanie kratšie ako skutočný výpadok.
+
+Hodnota `0` označuje výpadok kratší ako sekunda. Ak stav alebo použiteľný čas zmeny chýba, Watchdog pošle `null` a zachová entitu aj úplnosť reportu. Pri ostatných stavoch pole vynechá. Výpočet nevyžaduje ďalšie požiadavky ani časovače.
+
 Inventár zahŕňa jeden záznam na doménu nakonfigurovaných HA integrácií, nainštalované add-ony pri dostupnom Supervisorovi a nainštalované HACS repozitáre pri spustenom HACS. Interné komponenty a závislosti načítané cez `default_config`, napríklad `sensor`, `auth` alebo `webhook`, sa neposielajú. Integrácie nakonfigurované iba cez YAML bez `ConfigEntry` sa tiež neposielajú. Neprítomný voliteľný zdroj dáva prázdnu kategóriu; chyba pri čítaní existujúceho zdroja označí report ako neúplný. Metadáta integrácií sa čítajú iba z HA cache, reportovanie nespúšťa ich načítavanie. Nakonfigurovaná, ale práve nenačítaná integrácia sa odošle ako doména bez verzie a nepovažuje sa za chybu. Iná chyba manifestu uvedie v `errorMessage` doménu, bezpečný typ výnimky a informáciu, či sa podarilo odoslať náhradný záznam. Verzia Supervisora sa číta z poľa `supervisor` jeho súhrnných údajov.
 
 Chyby sa izolujú po položkách. Chybná entita, HACS repozitár alebo add-on sa vynechá; už získané aj nasledujúce platné položky sa odošlú. Verzie Supervisora a OS sa získavajú nezávisle od add-onov. Aj chyba iterovania celého zdroja zachová položky, ktoré už boli zozbierané. Report dostane `isComplete = false` a stručný `errorMessage` s kategóriou a poradím chybnej položky, bez surových hodnôt či textu výnimiek. Zobrazí sa najviac 20 detailov a počet ostatných chýb.
@@ -53,6 +57,6 @@ python -m pip install -r requirements-ha-test.txt
 python -m pytest -q tests/ha
 ```
 
-Lokálne prešlo 54 prenositeľných Python testov vrátane simulácie HA 2026.2.2; predchádzajúce zmeny overili backendový build, testy nad izolovanou SQLite databázou, frontendový typecheck a lint. Sada pre skutočný HA, `hassfest`, HACS runtime a odosielanie na testovacej HA inštalácii zatiaľ neboli spustené; Windows pracovisko nemá Linux/WSL. HA 2026.9.3 je cieľ testov, nie deklarácia overenej prevádzkovej kompatibility. Žiadna verzia HACS zatiaľ nebola prevádzkovo overená.
+Lokálne prešlo 57 prenositeľných Python testov vrátane simulácie HA 2026.2.2. Sada pre skutočný HA, `hassfest`, HACS runtime a odosielanie na testovacej HA inštalácii zatiaľ neboli spustené. Windows pracovisko nemá Linux/WSL. HA 2026.9.3 je cieľ testov. Žiadna verzia HACS zatiaľ nebola prevádzkovo overená.
 
 Štruktúra balíka je určená aj pre HACS. Backendové testy sa z koreňa projektu spúšťajú cez `dotnet test App/Backend.Tests/HomeFleet.Api.Tests.csproj`.

@@ -1,14 +1,24 @@
 """Build a bounded snapshot, preserving every successfully collected item."""
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN, __version__ as HA_VERSION
 from homeassistant.helpers import entity_registry as er
 from homeassistant.loader import IntegrationNotLoaded, async_get_loaded_integration
 
-from .const import COLLECTION_TIMEOUT_SECONDS, CONF_ENTITIES, INTEGRATION_VERSION, SOURCE_TIMEOUT_SECONDS
+from .const import COLLECTION_TIMEOUT_SECONDS, CONF_ENTITIES, DEFAULT_INTERVAL, INTEGRATION_VERSION, SOURCE_TIMEOUT_SECONDS
 from .hacs_inventory import collect as collect_hacs
 from .report_data import InvalidReportValue, inventory_item, item_error, report_text
+
+
+def _unavailable_seconds(state) -> int | None:
+    """Optional timing must never prevent reporting the entity itself."""
+    try:
+        seconds = (datetime.now(UTC) - state.last_changed) // timedelta(seconds=1)
+        return seconds if 0 <= seconds <= 2_147_483_647 else None
+    except Exception:
+        return None
 
 
 async def collect_entities(hass, selected: list[str], result: list[dict], errors: list[str]) -> None:
@@ -40,13 +50,16 @@ async def collect_entities(hass, selected: list[str], result: list[dict], errors
                 availability = 1
             name = state.attributes.get("friendly_name") if state is not None else registered.name if registered else None
             source = (config_entries.get(registered.config_entry_id) or registered.platform) if registered else None
-            result.append({
+            item = {
                 "entityId": entity_id,
                 "name": report_text(name, 255, "name", truncate=True),
                 "integrationDomain": report_text(source, 100, "integrationDomain", truncate=True),
                 "availability": availability,
                 "state": report_text(raw, 255, "state"),
-            })
+            }
+            if availability == 2:
+                item["unavailableForSeconds"] = _unavailable_seconds(state) if state is not None else None
+            result.append(item)
         except Exception as err:
             errors.append(item_error("Entity", index, err))
 
@@ -120,7 +133,7 @@ async def collect_addons(hass, result: list[dict], errors: list[str]) -> None:
             errors.append(item_error("Add-ony", index, err))
 
 
-async def collect(hass, entry) -> dict:
+async def collect(hass, entry, interval_minutes: int = DEFAULT_INTERVAL) -> dict:
     """Bound each source and the whole collection; cancellation still propagates."""
     errors = []
     report = {
@@ -128,6 +141,7 @@ async def collect(hass, entry) -> dict:
         "supervisorVersion": None,
         "osVersion": None,
         "integrationVersion": INTEGRATION_VERSION,
+        "reportIntervalMinutes": interval_minutes,
         "isComplete": True,
         "errorMessage": None,
         "monitoredEntities": [],

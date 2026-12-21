@@ -26,6 +26,7 @@ class Reporter:
         self._stopped = False
         self._cancel_start = None
         self._cancel_timer = None
+        self._interval_minutes = DEFAULT_INTERVAL
 
     def start(self):
         """Schedule the first and subsequent snapshots."""
@@ -41,6 +42,7 @@ class Reporter:
             # Older entries can contain values accepted before interval validation.
             _LOGGER.warning("BlackLabs Watchdog má neplatný interval; používa predvolených 5 minút")
             interval = DEFAULT_INTERVAL
+        self._interval_minutes = interval
         self._cancel_timer = async_track_time_interval(self.hass, self._schedule, timedelta(minutes=interval))
         self._schedule()
 
@@ -59,7 +61,7 @@ class Reporter:
         async with self._lock:
             try:
                 async with asyncio.timeout(REPORT_TIMEOUT_SECONDS):
-                    payload = await collect(self.hass, self.entry)
+                    payload = await collect(self.hass, self.entry, self._interval_minutes)
                     if payload.get("isComplete") is False:
                         _LOGGER.warning("BlackLabs Watchdog odosiela neúplný report: %s",
                                         payload.get("errorMessage") or "dôvod nie je dostupný")

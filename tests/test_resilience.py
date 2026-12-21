@@ -1,6 +1,7 @@
 """Fault injection for partial snapshots, UTF-16 limits and recovery."""
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 import json
 import sys
 import types
@@ -33,6 +34,20 @@ def supervisor(info=None, addons=None):
 class ResilienceTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         REGISTRY.async_get.return_value = None
+
+    async def test_invalid_last_changed_keeps_entity_and_complete_report(self):
+        now = datetime(2026, 12, 20, 12, tzinfo=UTC)
+        offline = state("unavailable")
+        hass = fake_hass({"sensor.offline": offline})
+        for value in (None, "invalid", now.replace(tzinfo=None), now + timedelta(microseconds=1),
+                      now - timedelta(seconds=2**31)):
+            with self.subTest(value=value), patch.object(collector, "datetime") as clock:
+                clock.now.return_value = now
+                offline.last_changed = value
+                report = await collector.collect(hass, entry(["sensor.offline"]))
+                self.assertTrue(report["isComplete"])
+                self.assertEqual(2, report["monitoredEntities"][0]["availability"])
+                self.assertIsNone(report["monitoredEntities"][0]["unavailableForSeconds"])
 
     async def test_entity_failure_does_not_drop_earlier_or_later_entities(self):
         selected = ["sensor.first", "sensor.broken", "sensor.last"]
@@ -303,6 +318,7 @@ class ResilienceTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.gather(*reporter._tasks)
                 self.assertEqual(300, timer.call_args.args[2].total_seconds())
                 send.assert_awaited_once()
+                self.assertEqual(5, send.await_args.args[-1]["reportIntervalMinutes"])
                 await reporter.stop()
 
     async def test_internal_components_and_ignored_discovery_are_not_inventory(self):
